@@ -3,6 +3,7 @@ import argparse
 import csv
 from datetime import datetime
 import hashlib
+import faulthandler
 import json
 import logging
 import math
@@ -163,6 +164,8 @@ def save_case(out,name,image,gt,pred,save_png):
             error[(gt[z]!=0)&(pred[z]==0)]=(224,51,64)
             error[(gt[z]!=0)&(pred[z]!=0)&(gt[z]!=pred[z])]=(180,80,220)
             Image.fromarray(error).save(case_dir/f"{name}_{z}_error.png")
+            Image.fromarray(np.where((pred[z]!=0)&(pred[z]!=gt[z]),255,0).astype(np.uint8)).save(case_dir/f"{name}_{z}_fp.png")
+            Image.fromarray(np.where((gt[z]!=0)&(gt[z]!=pred[z]),255,0).astype(np.uint8)).save(case_dir/f"{name}_{z}_fn.png")
             if (z+1)%25==0:logging.info("PNG_PROGRESS %s %d/%d",name,z+1,len(gt))
 
 @torch.no_grad()
@@ -222,7 +225,9 @@ def evaluate(model,manifest,config,device,full=False,out=None,limit=None,save_pn
         overall=organs.mean(axis=0)
         result=dict(cases=len(case_values),dice=float(overall[0]),per_organ=organs.tolist(),seconds=time.perf_counter()-start)
         if full:
-            result.update(hd95=float(overall[1]),iou=float(overall[2]),assd=float(overall[3]))
+            result.update(hd95=float(overall[1]),iou=float(overall[2]),assd=float(overall[3]),per_case=case_rows,per_case_organ=records)
+            elapsed_forward=sum(row["forward_seconds"] for row in case_rows)
+            result.update(forward_seconds=elapsed_forward,forward_slices_per_second=sum(row["slices"] for row in case_rows)/elapsed_forward if elapsed_forward else None,forward_timing="synchronized, includes first slice; not a warmed benchmark")
             if out:
                 write_csv(out/"per_case_organ.csv",records)
                 write_csv(out/"per_case.csv",case_rows)
@@ -233,7 +238,7 @@ def evaluate(model,manifest,config,device,full=False,out=None,limit=None,save_pn
                     lines.append("CASE "+str(case))
                     lines.extend("  ORGAN "+str(r) for r in records if r["case"]==case["case"])
                 lines.extend("ORGAN_MEAN "+str((n,v)) for n,v in zip(ORGANS,organs.tolist()))
-                lines.append("OVERALL "+str(result))
+                lines.append("OVERALL "+str({k:v for k,v in result.items() if k not in ("per_case","per_case_organ")}))
                 logging.info("\n%s","\n".join(lines))
                 report.finish()
         return result
@@ -290,7 +295,9 @@ def train(a,m,device):
             last_full=evaluate(model,m,cfg,device,full=True)
             name=filename(epoch,last_full,"" if a.top_n_enabled else "best_")
             save_weight(model,out/name)
-            entry=dict(epoch=epoch,rank_dice=dice,checkpoint=name,**last_full)
+            write_json(out/(Path(name).stem+"_metrics.json"),last_full)
+            logging.info("TOPN_FULL epoch=%s dice=%.6f hd95=%.6f",epoch,last_full["dice"],last_full["hd95"])
+            entry=dict(epoch=epoch,rank_dice=dice,checkpoint=name,**{k:v for k,v in last_full.items() if k not in ("per_case","per_case_organ")})
             board=sorted(board+[entry],key=lambda x:(-x["rank_dice"],x["epoch"]))
             cap=a.top_n if a.top_n_enabled else 1
             displaced=board[cap:];board=board[:cap]
@@ -300,7 +307,11 @@ def train(a,m,device):
             best=max(best,dice)
         if epoch==a.epochs and a.save_last:
             if last_full is None:last_full=evaluate(model,m,cfg,device,full=True)
-            save_weight(model,out/filename(epoch,last_full,"last_"))
+            last_name=filename(epoch,last_full,"last_")
+            save_weight(model,out/last_name)
+            write_json(out/(Path(last_name).stem+"_metrics.json"),last_full)
+    if device.type=="cuda":
+        write_json(out/"gpu_memory.json",dict(peak_allocated_bytes=torch.cuda.max_memory_allocated(device),peak_reserved_bytes=torch.cuda.max_memory_reserved(device)))
     logging.info("TRAIN_FINISHED %s",out)
 
 def main():
@@ -317,16 +328,23 @@ def main():
             a.volume_path=a.volume_path or cfg["volume_path"]
             a.list_dir=a.list_dir or cfg["list_dir"]
         if cfg.get("smoke") and not a.smoke:raise ValueError("Use --smoke 1 for a smoke checkpoint")
-    if a.img_size<16 or min(a.batch_size,a.epochs,a.max_train_batches,a.max_test_cases)<1 or a.num_workers<0 or a.top_n<1 or not 0<=a.top_n_threshold<=100 or not math.isfinite(a.lr) or a.lr<=0:
+    if a.img_size<32 or min(a.batch_size,a.epochs,a.max_train_batches,a.max_test_cases)<1 or a.num_workers<0 or a.top_n<1 or not 0<=a.top_n_threshold<=100 or not math.isfinite(a.lr) or a.lr<=0:
         raise ValueError("Invalid numeric settings")
     m=protocol(a.data_root or DEFAULT_DATA_ROOT,a.train_path,a.volume_path,a.list_dir)
     if a.mode=="test" and any(m[k]!=cfg[k] for k in ("train_sha256","test_sha256")):
         raise ValueError("Dataset list hash differs from training")
     print("PROTOCOL",len(m["train_cases"]),len(m["test_cases"]),"train_slices",len(m["train"]),"test_cases",m["test_cases"],flush=True)
-    if a.mode=="check":return
+    if a.mode=="check":
+        x,y=TrainSlices(m,a.img_size)[0]
+        name,image,label=next(volumes(m))
+        print('DATA_SAMPLE_CHECK',tuple(x.shape),tuple(y.shape),name,image.shape,label.shape,flush=True)
+        return
     device=torch.device(a.device)
     if device.type=="cuda" and not torch.cuda.is_available():raise RuntimeError("CUDA unavailable; no silent CPU fallback")
     if a.amp and device.type!="cuda" and a.mode=="train":raise ValueError("AMP training requires CUDA")
+    seconds=int(os.environ.get("TEST_TRACEBACK_SECONDS","0")) if a.mode=="test" else 0
+    if seconds<0:raise ValueError("TEST_TRACEBACK_SECONDS must be nonnegative")
+    if seconds:faulthandler.dump_traceback_later(seconds,repeat=True,exit=False)
     seed_everything(a.seed)
     if a.mode=="train":
         train(a,m,device)
@@ -346,6 +364,10 @@ def main():
         logging.info("FILE_LOAD_SUCCESS checkpoint=%s strict=True",a.checkpoint)
         describe_model(model,out,a.img_size,device)
         evaluate(model,m,cfg,device,full=True,out=out,limit=a.max_test_cases if a.smoke else None,save_png=bool(a.save_png),save_probability=bool(a.save_probability))
+        if device.type=="cuda":
+            write_json(out/"gpu_memory.json",dict(peak_allocated_bytes=torch.cuda.max_memory_allocated(device),peak_reserved_bytes=torch.cuda.max_memory_reserved(device)))
         logging.info("TEST_FINISHED %s",out)
 
-if __name__=="__main__":main()
+if __name__=="__main__":
+    try:main()
+    finally:faulthandler.cancel_dump_traceback_later()

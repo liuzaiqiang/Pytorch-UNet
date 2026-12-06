@@ -12,6 +12,9 @@ BATCH_SIZE="${BATCH_SIZE:-4}"
 MAX_EPOCHS="${MAX_EPOCHS:-150}"
 # 沿用milesial RMSprop初始学习率。
 BASE_LR="${BASE_LR:-0.00001}"
+WEIGHT_DECAY="${WEIGHT_DECAY:-0.00000001}"
+MOMENTUM="${MOMENTUM:-0.999}"
+GRADIENT_CLIPPING="${GRADIENT_CLIPPING:-1.0}"
 # 默认主进程读取，减少共享内存风险。
 NUM_WORKERS="${NUM_WORKERS:-0}"
 # 0转置卷积（上游默认），1双线性变体。
@@ -29,7 +32,7 @@ SMOKE_TEST="${SMOKE_TEST:-0}"
 MAX_TRAIN_BATCHES="${MAX_TRAIN_BATCHES:-2}"
 MAX_TEST_CASES="${MAX_TEST_CASES:-1}"
 args=(--seed "$SEED" --img-size "$IMG_SIZE" --batch-size "$BATCH_SIZE" --epochs "$MAX_EPOCHS"
-      --lr "$BASE_LR" --num-workers "$NUM_WORKERS" --bilinear "$BILINEAR" --amp "$USE_AMP"
+      --lr "$BASE_LR" --weight-decay "$WEIGHT_DECAY" --momentum "$MOMENTUM" --gradient-clipping "$GRADIENT_CLIPPING" --num-workers "$NUM_WORKERS" --bilinear "$BILINEAR" --amp "$USE_AMP"
       --top-n-enabled "$SYNAPSE_TOPK_ENABLED" --top-n "$SYNAPSE_TOPK_SIZE" --top-n-threshold "$SYNAPSE_TOPK_DICE_THRESHOLD"
       --save-last "$SAVE_LAST" --smoke "$SMOKE_TEST" --max-train-batches "$MAX_TRAIN_BATCHES" --max-test-cases "$MAX_TEST_CASES")
 # 未指定时默认项目上四级data；不修改共享数据。
