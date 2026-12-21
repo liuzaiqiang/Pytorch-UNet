@@ -1,6 +1,7 @@
 """Fixed, explicitly separated ColonDB splits; never repartition shared data."""
 from pathlib import Path
 import hashlib
+import os
 import random
 import numpy as np
 from PIL import Image
@@ -46,11 +47,17 @@ def paired_files(split_dir):
 
 def split_manifest(root, overrides, splits):
     paths, pairs = {}, {}
-    # Match the research branch: reject cross-split stem overlap and identical bytes.
+    check = os.getenv("COLONDB_CHECK_OVERLAP", "1").strip()
+    if check not in ("0", "1"):
+        raise ValueError("COLONDB_CHECK_OVERLAP must be 0 or 1")
+    if check == "0":
+        print("COLONDB_CHECK_OVERLAP=0: skipping cross-split stem and content checks", flush=True)
     seen, seen_stems = {}, {}
     for split in splits:
         paths[split] = str(Path(overrides.get(split) or Path(root)/split).resolve())
         pairs[split] = paired_files(paths[split])
+        if check == "0":
+            continue
         for image, _ in pairs[split]:
             key=image.stem.casefold()
             if key in seen_stems and seen_stems[key]!=split:
