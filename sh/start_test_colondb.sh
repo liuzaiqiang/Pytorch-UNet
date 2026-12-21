@@ -6,7 +6,7 @@ CHECKPOINT="$(realpath -- "$CHECKPOINT")"
 mode="${EVAL_SPLIT:-test}"
 [[ "$mode" == test || "$mode" == val ]] || { echo "EVAL_SPLIT must be test or val" >&2; exit 1; }
 args=(--device "${DEVICE:-cuda}" --checkpoint "$CHECKPOINT" --test-batch-size "${TEST_BATCH_SIZE:-1}" --save-png "${SAVE_PNG:-1}"
-      --save-probability "${SAVE_PROBABILITY:-0}" --smoke "${SMOKE_TEST:-0}" --max-test-cases "${MAX_TEST_CASES:-1}")
+      --threshold "${THRESHOLD:-0.5}" --save-reference "${SAVE_REFERENCE:-1}" --save-probability "${SAVE_PROBABILITY:-0}" --smoke "${SMOKE_TEST:-0}" --max-test-cases "${MAX_TEST_CASES:-1}")
 [[ -z "${IMG_SIZE:-}" ]] || args+=(--img-size "$IMG_SIZE")
 [[ -z "${BILINEAR:-}" ]] || args+=(--bilinear "$BILINEAR")
 [[ -z "${DATA_ROOT:-}" ]] || args+=(--data-root "$DATA_ROOT")

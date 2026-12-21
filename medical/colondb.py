@@ -1,4 +1,4 @@
-"""ColonDB U-Net: single-output binary segmentation, EMCAD paper training defaults."""
+"""ColonDB U-Net: single-output binary segmentation, research comparison baseline."""
 import argparse
 import csv
 import json
@@ -15,7 +15,7 @@ from torch.nn import functional as F
 from torch.utils.data import Dataset, DataLoader
 from PIL import Image
 
-from medical.colondb_data import PROJECT_ROOT, resolve_dataset, split_manifest, load_pair, preprocess
+from medical.colondb_data import PROJECT_ROOT, resolve_dataset, split_manifest, load_pair, preprocess, manifest_sha256, binary_metrics
 from unet import UNet
 
 
@@ -30,13 +30,13 @@ def parser():
     p.add_argument("--seed",type=int,default=2222)
     p.add_argument("--img-size",type=int)
     p.add_argument("--bilinear",type=int,choices=(0,1))
-    for name,v in (("batch-size",16),("test-batch-size",1),("epochs",200),("num-workers",0),
+    for name,v in (("batch-size",4),("test-batch-size",1),("epochs",200),("num-workers",0),
                    ("top-n",5),("max-train-batches",2),("max-test-cases",1)):
         p.add_argument("--"+name,type=int,default=v)
-    for name,v in (("lr",1e-4),("weight-decay",1e-4),("clip",.5),("top-n-threshold",75.),("eta-min",1e-6)):
+    for name,v in (("lr",1e-4),("weight-decay",1e-4),("clip",.5),("top-n-threshold",75.),("eta-min",1e-6),("threshold",.5)):
         p.add_argument("--"+name,type=float,default=v)
     for name,v in (("amp",0),("augmentation",1),("multiscale",1),("top-n-enabled",1),
-                   ("save-last",1),("save-png",1),("save-probability",0),("smoke",0)):
+                   ("save-last",1),("save-png",1),("save-reference",1),("save-probability",0),("smoke",0)):
         p.add_argument("--"+name,type=int,choices=(0,1),default=v)
     p.add_argument("--scheduler",choices=("constant","cosine"),default="constant")
     return p
@@ -101,21 +101,29 @@ def evaluate(model,pairs,a,device,out=None):
             gt=np.asarray(mask)>0
             prob=F.interpolate(logits[i:i+1].float(),size=gt.shape,mode="bilinear",align_corners=False).sigmoid()[0,0].cpu().numpy()
             prob=(prob-prob.min())/(prob.max()-prob.min()+1e-8)
-            pred=prob>=.5
-            inter=int(np.count_nonzero(pred & gt))
-            total=int(pred.sum()+gt.sum())
-            row=dict(image=image_path.name,dice=(2*inter+1e-6)/(total+1e-6),iou=(inter+1e-6)/(total-inter+1e-6))
+            pred=prob>=a.threshold
+            name=image_path.stem+".png"
+            row=dict(case_name=name,**binary_metrics(pred,gt))
             rows.append(row)
             if out and a.save_png:
                 folder=out/"predictions"; folder.mkdir(exist_ok=True)
-                Image.fromarray(pred.astype(np.uint8)*255).save(folder/(image_path.stem+".png"))
+                Image.fromarray(pred.astype(np.uint8)*255).save(folder/name)
+            if out and a.save_reference:
+                for sub, picture in (("images",im),("ground_truth",mask)):
+                    folder=out/sub; folder.mkdir(exist_ok=True)
+                    picture.save(folder/name)
             if out and a.save_probability:
                 folder=out/"probabilities"; folder.mkdir(exist_ok=True)
-                np.save(folder/(image_path.stem+".npy"),prob)
+                Image.fromarray(np.clip(prob*255,0,255).astype(np.uint8)).save(folder/name)
     summary=dict(images=len(rows),dice=float(np.mean([r["dice"] for r in rows])),iou=float(np.mean([r["iou"] for r in rows])))
     if out:
-        csv_rows(out/"per_image.csv",rows)
-        write_json(out/"metrics.json",summary)
+        mean_row=dict(case_name="MEAN",dice=summary["dice"],iou=summary["iou"],
+                      **{k:sum(r[k] for r in rows) for k in ("TP","TN","FP","FN")})
+        std_row=dict(case_name="STD",dice=float(np.std([r["dice"] for r in rows])),
+                     iou=float(np.std([r["iou"] for r in rows])),TP="",TN="",FP="",FN="")
+        csv_rows(out/"test_metrics.csv",rows+[mean_row,std_row])
+        write_json(out/"metrics.json",dict(**summary,threshold=a.threshold,
+                    manifest_sha256=manifest_sha256(pairs),smoke=bool(a.smoke)))
     return summary
 
 
@@ -187,17 +195,21 @@ def main():
                     key=split+"_path"
                     if not getattr(a,key): setattr(a,key,cfg["split_paths"].get(split))
             if a.bilinear is not None and a.bilinear!=cfg["bilinear"]: raise ValueError("BILINEAR conflicts with checkpoint config")
+            if a.img_size is not None and a.img_size!=cfg["img_size"]: raise ValueError("IMG_SIZE conflicts with checkpoint config")
     a.img_size=a.img_size if a.img_size is not None else cfg.get("img_size",352)
     a.bilinear=a.bilinear if a.bilinear is not None else cfg.get("bilinear",0)
     if (a.img_size<32 or a.num_workers<0 or min(a.batch_size,a.test_batch_size,a.epochs,a.top_n,a.max_train_batches,a.max_test_cases)<1
-        or not all(math.isfinite(v) for v in (a.lr,a.weight_decay,a.clip,a.top_n_threshold,a.eta_min))
-        or a.lr<=0 or a.weight_decay<0 or a.clip<=0 or not 0<=a.top_n_threshold<=100 or not 0<=a.eta_min<=a.lr):
+        or not all(math.isfinite(v) for v in (a.lr,a.weight_decay,a.clip,a.top_n_threshold,a.eta_min,a.threshold))
+        or a.lr<=0 or a.weight_decay<0 or a.clip<=0 or not 0<=a.top_n_threshold<=100 or not 0<=a.eta_min<=a.lr or not 0<a.threshold<1):
         raise ValueError("Invalid training settings")
     splits=("train","val","test") if a.mode in ("check","train") else (a.mode,)
     overrides={split:getattr(a,split+"_path") for split in ("train","val","test")}
     root=resolve_dataset(a.data_root,a.dataset_root) if not all(overrides[s] for s in splits) else Path(a.dataset_root or Path(overrides[splits[0]]).parent).resolve()
     paths,pairs=split_manifest(root,overrides,splits)
-    print("SPLITS", {s:len(v) for s,v in pairs.items()},flush=True)
+    hashes={s:manifest_sha256(v) for s,v in pairs.items()}
+    if a.mode in ("val","test") and cfg.get("manifest_sha256",{}).get(a.mode) not in (None,hashes[a.mode]):
+        raise ValueError("Evaluation split file manifest differs from training config")
+    print("SPLITS", {s:len(v) for s,v in pairs.items()},"MANIFEST_SHA256",hashes,flush=True)
     if a.mode=="check":
         for split in splits:
             for pair in pairs[split]: load_pair(pair)
@@ -214,7 +226,7 @@ def main():
     out.mkdir(parents=True,exist_ok=False)
     logging.basicConfig(level=logging.INFO,format="%(asctime)s %(message)s",handlers=[logging.StreamHandler(),logging.FileHandler(out/"run.log")])
     config={k:str(v) if isinstance(v,Path) else v for k,v in vars(a).items()}
-    config.update(dataset="ColonDB",dataset_root=str(root),split_paths=paths,model="milesial-UNet",input_channels=3,num_classes=1,optimizer="AdamW",selection_split="val",pretrained=False)
+    config.update(dataset="ColonDB",dataset_root=str(root),split_paths=paths,manifest_sha256=hashes,model="milesial-UNet",input_channels=3,num_classes=1,optimizer="AdamW",selection_split="val",pretrained=False)
     write_json(out/"config.json",config);logging.info("CONFIG %s",config)
     model=UNet(3,1,bilinear=bool(a.bilinear)).to(device)
     if a.mode=="train": train(a,model,pairs,device,out)

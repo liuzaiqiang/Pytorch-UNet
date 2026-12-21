@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
-args=(--device "${DEVICE:-cuda}" --seed "${SEED:-2222}" --img-size "${IMG_SIZE:-352}" --batch-size "${BATCH_SIZE:-16}"
-      --test-batch-size "${VAL_BATCH_SIZE:-${TEST_BATCH_SIZE:-1}}" --epochs "${MAX_EPOCHS:-200}"
+args=(--device "${DEVICE:-cuda}" --seed "${SEED:-2222}" --img-size "${IMG_SIZE:-352}" --batch-size "${BATCH_SIZE:-4}"
+      --threshold "${THRESHOLD:-0.5}" --test-batch-size "${VAL_BATCH_SIZE:-${TEST_BATCH_SIZE:-1}}" --epochs "${MAX_EPOCHS:-200}"
       --lr "${BASE_LR:-0.0001}" --weight-decay "${WEIGHT_DECAY:-0.0001}"
       --clip "${GRADIENT_CLIPPING:-${CLIP:-0.5}}" --num-workers "${NUM_WORKERS:-0}"
       --bilinear "${BILINEAR:-0}" --amp "${USE_AMP:-${AMP:-0}}" --augmentation "${AUGMENTATION:-${USE_AUGMENTATION:-1}}"
