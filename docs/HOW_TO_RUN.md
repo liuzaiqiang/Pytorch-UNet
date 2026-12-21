@@ -8,4 +8,5 @@
 相同种子可排队三次。任务失败停止队列，独立任务日志及.exit_code位于logs/，训练config.json与权重同路径。检查进程前先看退出码和日志。
 测试：CUDA_DEVICE=0 CHECKPOINT=/absolute/epoch_xxx.pth SAVE_PNG=1 bash sh/start_test_synapse.sh。自动恢复模型配置及名单Hash，测试文件在权重旁新目录。SAVE_PNG=0跳过全切片PNG，不影响指标和volume.npz；SAVE_PROBABILITY=1保存概率。TEST_TRACEBACK_SECONDS=120可定时打印栈，不会中止程序。
 诊断离线配对：python research_diagnostics.py --baseline /baseline/research_diagnostics/per_case_organ.csv --current /current/research_diagnostics/per_case_organ.csv --out ./comparison_001
-当前仅完成Synapse路径的代码适配。U-Net原论文/该第三方仓库未提供ColonDB、ACDC或ISIC专属协议，未擅自加虚构的原作者配置。没有实现完整恢复优化器状态的断点训练，不提供虚假的resume命令。
+目前已完整接通 Synapse 和 ColonDB 两条医学分割入口。ColonDB 采用 EMCAD 论文参数，详见 [COLONDB.md](COLONDB.md)。其他医学数据集未适配。没有实现完整恢复优化器状态的断点训练，不提供虚假的resume命令。
+

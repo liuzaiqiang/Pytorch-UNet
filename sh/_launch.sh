@@ -7,10 +7,16 @@ mode="$1"; shift
 # 物理GPU编号在进程内映射为cuda:0。
 export CUDA_VISIBLE_DEVICES="${CUDA_DEVICE:-0}"
 export PYTHONUNBUFFERED=1
-cmd=("$PYTHON_BIN" -u -X faulthandler -m medical.run "$mode" "$@")
+dataset="${UNET_DATASET:-synapse}"
+case "$dataset" in
+  synapse) module=medical.run ;;
+  colondb) module=medical.colondb ;;
+  *) echo "Unknown dataset $dataset" >&2; exit 1 ;;
+esac
+cmd=("$PYTHON_BIN" -u -X faulthandler -m "$module" "$mode" "$@")
 mkdir -p logs
 stamp="$(date +%Y%m%d_%H%M%S_%N)_$$"
-log="$PROJECT_DIR/logs/${mode}_synapse_${stamp}.log"
+log="$PROJECT_DIR/logs/${mode}_${dataset}_${stamp}.log"
 status="$log.exit_code"
 printf 'COMMAND:'; printf ' %q' "${cmd[@]}"; printf '\n'
 echo "LOG=$log"
@@ -25,3 +31,4 @@ else
   printf '%s\n' "$pid" > "$log.pid"
   echo "PID=$pid EXIT_CODE_FILE=$status"
 fi
+
